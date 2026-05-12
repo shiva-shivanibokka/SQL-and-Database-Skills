@@ -1,0 +1,8 @@
+faker>=24.0
+pandas>=2.2
+sqlalchemy>=2.0
+matplotlib>=3.8
+seaborn>=0.13
+plotly>=5.20
+ipykernel>=6.29
+notebook>=7.1
