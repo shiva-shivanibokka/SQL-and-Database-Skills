@@ -23,7 +23,7 @@ support_tickets 15,000 rows   — category, priority, resolution time, CSAT scor
 Generate the database locally (one-time, ~90 seconds):
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-notebooks.txt
 python data/generate_data.py
 # Output: data/ecommerce.db  (~300 MB)
 ```

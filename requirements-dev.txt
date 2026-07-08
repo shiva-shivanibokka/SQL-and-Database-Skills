@@ -1,0 +1,6 @@
+-r requirements.txt
+alembic>=1.13
+uvicorn>=0.29
+pytest>=8.0
+python-dotenv>=1.0
+pgserver>=0.1.4

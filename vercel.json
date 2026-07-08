@@ -1,0 +1,7 @@
+{
+  "functions": { "bookit/api/index.py": { "runtime": "python3.12" } },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/bookit/api/index.py" },
+    { "source": "/", "destination": "/public/index.html" }
+  ]
+}
