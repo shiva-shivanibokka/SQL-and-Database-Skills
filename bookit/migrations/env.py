@@ -5,7 +5,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 config = context.config
-config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
+_url = os.environ["DATABASE_URL"]
+if _url.startswith("postgresql://"):
+    _url = _url.replace("postgresql://", "postgresql+psycopg://", 1)
+config.set_main_option("sqlalchemy.url", _url)
 
 
 def run_migrations_online():
