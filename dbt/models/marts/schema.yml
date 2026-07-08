@@ -1,0 +1,12 @@
+version: 2
+models:
+  - name: fct_bookings
+    columns:
+      - name: booking_id
+        tests: [unique, not_null]
+      - name: revenue_cents
+        tests: [not_null]
+  - name: mart_sell_through
+    columns:
+      - name: sell_through_pct
+        tests: [not_null]
