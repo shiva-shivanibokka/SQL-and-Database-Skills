@@ -1,0 +1,10 @@
+name: bookit
+version: "1.0"
+profile: bookit
+model-paths: ["models"]
+models:
+  bookit:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

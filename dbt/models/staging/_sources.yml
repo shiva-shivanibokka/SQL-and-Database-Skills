@@ -1,0 +1,8 @@
+version: 2
+sources:
+  - name: bookit
+    schema: public
+    tables:
+      - name: bookings
+      - name: events
+      - name: ticket_tiers

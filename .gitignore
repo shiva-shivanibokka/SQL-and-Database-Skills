@@ -24,3 +24,9 @@ Thumbs.db
 .pgdata/
 .pgdata_*/
 .pytest_cache/
+
+# dbt artifacts
+dbt/target/
+dbt/logs/
+dbt/.user.yml
+dbt/dbt_packages/
