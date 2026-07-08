@@ -22,4 +22,5 @@ Thumbs.db
 
 # bookit local Postgres data dir (pgserver)
 .pgdata/
+.pgdata_*/
 .pytest_cache/
