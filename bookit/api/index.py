@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.exc import NoResultFound
 from bookit.db import get_engine
 from bookit.booking import book_naive, book_safe, available
@@ -51,3 +52,17 @@ def post_book(req: BookReq):
 @app.post("/api/book-safe")
 def post_book_safe(req: BookReq):
     return _book(book_safe, req)
+
+
+@app.post("/api/reset-demo")
+def reset_demo():
+    """Reset to a single 1-seat tier so the visualizer race is repeatable."""
+    with _db().begin() as conn:
+        conn.execute(text("TRUNCATE bookings, ticket_tiers, events, users "
+                          "RESTART IDENTITY CASCADE"))
+        conn.execute(text("INSERT INTO users(email) VALUES('a@x.com'),('b@x.com')"))
+        conn.execute(text("INSERT INTO events(name,venue,starts_at) "
+                          "VALUES('Demo Show','Demo Hall',now())"))
+        conn.execute(text("INSERT INTO ticket_tiers(event_id,name,price_cents,total_quantity) "
+                          "VALUES(1,'GA',5000,1)"))
+    return {"tier_id": 1}

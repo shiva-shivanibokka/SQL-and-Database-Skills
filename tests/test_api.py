@@ -20,3 +20,11 @@ def test_availability_404_for_missing_tier(seed_one_seat):
 def test_openapi_schema_renders():
     r = client.get("/openapi.json")
     assert r.status_code == 200
+
+
+def test_reset_demo_seeds_one_seat_tier(engine):
+    r = client.post("/api/reset-demo")
+    assert r.status_code == 200
+    assert r.json() == {"tier_id": 1}
+    av = client.get("/api/availability/1")
+    assert av.json()["available"] == 1

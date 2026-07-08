@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BookIt — Oversell Race Demo</title>
+<style>
+  body{font-family:system-ui;max-width:640px;margin:3rem auto;padding:0 1rem}
+  button{padding:.6rem 1rem;margin:.25rem;font-size:1rem;cursor:pointer}
+  .naive{background:#fee}.safe{background:#efe}
+  pre{background:#f4f4f4;padding:1rem;border-radius:6px}
+  .bad{color:#c00;font-weight:bold}.ok{color:#080;font-weight:bold}
+</style>
+<h1>BookIt — the last-seat race</h1>
+<p>One seat. Two buyers click at the same instant. Watch what each path does.</p>
+<button class="naive" onclick="race('/api/book')">Race with NAIVE (no lock)</button>
+<button class="safe" onclick="race('/api/book-safe')">Race with SAFE (FOR UPDATE)</button>
+<pre id="out">Click a button.</pre>
+<script>
+const API = location.origin;
+async function race(path){
+  const out = document.getElementById('out');
+  await fetch(API+'/api/reset-demo',{method:'POST'});
+  const body = u => ({method:'POST',headers:{'Content-Type':'application/json'},
+                      body:JSON.stringify({tier_id:1,user_id:u,qty:1})});
+  const [a,b] = await Promise.all([fetch(API+path,body(1)), fetch(API+path,body(2))]);
+  const av = await (await fetch(API+'/api/availability/1')).json();
+  const wins = [a.status,b.status].filter(s=>s===200).length;
+  const oversold = wins>1;
+  out.innerHTML = `Buyers succeeded: ${wins}\nSeats remaining: ${av.available}\n` +
+    (oversold ? `<span class="bad">OVERSOLD — 2 tickets sold for 1 seat.</span>`
+              : `<span class="ok">Correct — exactly one buyer won.</span>`);
+}
+</script>
