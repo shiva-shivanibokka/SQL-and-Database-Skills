@@ -1,5 +1,74 @@
 # SQL and Database Skills
 
+Two things live in this repo: **BookIt**, a Postgres event-ticketing system
+that demonstrates production database engineering, and a set of **SQL
+notebooks** covering fundamentals through FAANG-level interview patterns on a
+2.6M-row synthetic e-commerce database.
+
+---
+
+## BookIt — Production Database Engineering
+
+A Postgres-backed event-ticketing system built to demonstrate schema design,
+migrations, transactions/concurrency, indexing, and an analytics (dbt) layer
+end to end — not a toy CRUD app. The centerpiece is a booking path that
+provably cannot oversell the last seat under concurrent load, backed by a
+row lock and a test that races two buyers against it.
+
+Code lives under [`bookit/`](bookit/); the dbt analytics layer under
+[`dbt/`](dbt/).
+
+| Skill | Artifact |
+|---|---|
+| Data modeling | Schema (`bookit/migrations/versions/V001_initial_schema.py`) + [`docs/ERD.md`](docs/ERD.md) |
+| Migrations | Alembic `V001` (initial schema), `V002` (index-only, no schema change) — [`bookit/migrations/versions/`](bookit/migrations/versions/) |
+| Transactions / concurrency | `bookit/booking.py` — `book_safe`'s `SELECT ... FOR UPDATE` row lock, verified by the oversell tests in `tests/test_booking.py` |
+| Indexing | [`docs/benchmarks.md`](docs/benchmarks.md) — real `EXPLAIN ANALYZE`, 83.7ms Seq Scan → 19.1ms Index Only Scan, 4.4x |
+| Analytics engineering | dbt marts in [`dbt/models/marts/`](dbt/models/marts/) (staging → fact → marts, with dbt tests) |
+| CI | GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — Postgres service container, migrate, test on every push |
+
+**The honest part:** `book_naive` is deliberately buggy — it reads
+availability, then inserts, with no lock, so two concurrent buyers can both
+read "1 seat left" and both win. `book_safe` fixes it with a row lock on the
+ticket tier, taken before the availability check, so the second booker blocks
+until the first commits and then correctly sees the seat is gone.
+`tests/test_booking.py::test_safe_never_oversells` races two threads against
+`book_safe` on a one-seat tier and asserts exactly one booking is confirmed —
+the last seat is never oversold. The same repo also keeps
+`test_naive_oversells_the_last_seat`, which asserts the *bug* reproduces, so
+the fix has a documented failure mode to point at. The interactive
+visualizer (`public/index.html`) runs this race live in a browser.
+
+Full write-up: [`docs/ERD.md`](docs/ERD.md) (schema rationale) and
+[`docs/benchmarks.md`](docs/benchmarks.md) (indexing benchmark). Static
+summary page: [`public/report.html`](public/report.html).
+
+### Run locally
+
+No Docker required — the test suite auto-provisions a local Postgres via
+`pgserver` (a pip-bundled Postgres 16 binary) the first time it runs.
+
+```bash
+pip install -r requirements-dev.txt
+
+# optional: boot a local Postgres and print its DATABASE_URL yourself
+python -m bookit.localdb
+
+alembic upgrade head
+python -m pytest
+
+uvicorn bookit.api.index:app --reload
+# open http://127.0.0.1:8000/docs for Swagger, http://127.0.0.1:8000/ for the visualizer
+```
+
+For a live deployed URL (Neon + Vercel, free tier), see
+[`docs/deploy.md`](docs/deploy.md) — deploy it yourself to get a working link;
+no fake demo URL is published here.
+
+---
+
+## SQL Notebooks
+
 Production-grade SQL from fundamentals through FAANG-level interview patterns — demonstrated on a realistic 2.6M-row synthetic e-commerce database.
 
 Every notebook is framed as a working analyst answering real business questions, not a tutorial explaining syntax. The SQL patterns covered here are directly drawn from publicly reported interview questions at Meta, Airbnb, Stripe, LinkedIn, Google, Amazon, and Uber.
@@ -123,4 +192,4 @@ python data/generate_data.py
 
 ## Author
 
-**Siddharth Bokka**
+**Shivani Bokka**

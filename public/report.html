@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BookIt — Engineering Report</title>
+<style>
+  body{font-family:system-ui;max-width:720px;margin:3rem auto;padding:0 1rem;line-height:1.5}
+  h1{margin-bottom:.25rem}
+  .sub{color:#666;margin-top:0}
+  h2{margin-top:2.5rem;border-bottom:1px solid #ddd;padding-bottom:.25rem}
+  pre{background:#f4f4f4;padding:1rem;border-radius:6px;overflow-x:auto}
+  table{border-collapse:collapse;width:100%;margin:1rem 0}
+  th,td{border:1px solid #ddd;padding:.5rem .75rem;text-align:left}
+  th{background:#f4f4f4}
+  .ok{color:#080;font-weight:bold}
+  a{color:#06c}
+  ul{padding-left:1.25rem}
+  code{background:#f4f4f4;padding:.1rem .3rem;border-radius:3px}
+</style>
+
+<h1>BookIt — Engineering Report</h1>
+<p class="sub">Postgres event-ticketing system: schema, migrations, concurrency, indexing, analytics.</p>
+
+<h2>Live faces</h2>
+<ul>
+  <li><a href="/">Concurrency visualizer</a> — race the naive vs. safe booking path on a one-seat tier.</li>
+  <li><a href="/docs">Swagger / OpenAPI docs</a> — the FastAPI endpoints (<code>/api/book</code>, <code>/api/book-safe</code>, <code>/api/availability/&#123;tier_id&#125;</code>).</li>
+  <li>dbt docs (lineage graph + tests) build from <code>dbt docs generate</code> and deploy separately from this static site — not hosted at this URL.</li>
+</ul>
+
+<h2>Indexing: before / after</h2>
+<p>
+  Real <code>EXPLAIN ANALYZE</code> output, same 1,000,000-row <code>bookings</code>
+  table, same 30-day window query, before and after migration <code>V002</code>
+  added <code>idx_bookings_created_at</code>. Full output in
+  <a href="../docs/benchmarks.md">docs/benchmarks.md</a>.
+</p>
+<table>
+  <tr><th></th><th>Plan</th><th>Execution time</th></tr>
+  <tr><td>Before (V001)</td><td>Parallel Seq Scan</td><td>83.7 ms</td></tr>
+  <tr><td>After (V002)</td><td>Index Only Scan</td><td>19.1 ms</td></tr>
+  <tr><td colspan="2"><strong>Speedup</strong></td><td class="ok">4.4x</td></tr>
+</table>
+
+<h2>Schema</h2>
+<p>Four tables (see <a href="../docs/ERD.md">docs/ERD.md</a> for the full ERD and design rationale):</p>
+<ul>
+  <li><code>users</code> — id, email, created_at</li>
+  <li><code>events</code> — id, name, venue, starts_at</li>
+  <li><code>ticket_tiers</code> — id, event_id → events, name, price_cents, total_quantity</li>
+  <li><code>bookings</code> — id, user_id → users, ticket_tier_id → ticket_tiers, quantity, status, created_at</li>
+</ul>
+<p>Relationships: <code>users 1—N bookings</code>, <code>events 1—N ticket_tiers</code>, <code>ticket_tiers 1—N bookings</code>.</p>
+<p>Money is stored as <code>price_cents INTEGER</code>; availability is derived from
+<code>bookings</code> on read, not a mutable counter; <code>CHECK</code> constraints
+enforce invariants in the database. Details in <a href="../docs/ERD.md">docs/ERD.md</a>.</p>
