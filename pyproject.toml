@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+# Put the repo root on sys.path so `import bookit` works under a bare `pytest`
+# (no editable install needed in dev or CI).
+pythonpath = ["."]
+testpaths = ["tests"]
