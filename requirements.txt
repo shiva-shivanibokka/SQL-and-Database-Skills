@@ -6,3 +6,12 @@ seaborn>=0.13
 plotly>=5.20
 ipykernel>=6.29
 notebook>=7.1
+
+# bookit (Postgres-backed event-ticketing showcase)
+psycopg[binary]>=3.1
+alembic>=1.13
+fastapi>=0.110
+uvicorn>=0.29
+pytest>=8.0
+python-dotenv>=1.0
+pgserver>=0.1.4
