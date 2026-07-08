@@ -1,8 +1,14 @@
 import os
-from dotenv import load_dotenv
 from sqlalchemy import create_engine, Engine
 
-load_dotenv()
+try:
+    # .env loading is a dev convenience; production (Vercel) uses real env vars
+    # and installs runtime-only deps, so dotenv may be absent — that's fine.
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ModuleNotFoundError:  # ponytail: dev-only, no runtime dep needed
+    pass
 
 
 def _normalize(url: str) -> str:
