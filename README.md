@@ -36,12 +36,50 @@ until the first commits and then correctly sees the seat is gone.
 `book_safe` on a one-seat tier and asserts exactly one booking is confirmed —
 the last seat is never oversold. The same repo also keeps
 `test_naive_oversells_the_last_seat`, which asserts the *bug* reproduces, so
-the fix has a documented failure mode to point at. The interactive
-visualizer (`public/index.html`) runs this race live in a browser.
+the fix has a documented failure mode to point at.
+
+**Why that second test isn't flaky.** Asserting that a race condition *happens*
+is normally a coin flip — if the scheduler runs one thread to completion first,
+no race occurs and the test fails with nothing actually wrong. Both booking
+functions therefore take a `race_delay` that sleeps between the read and the
+write, and the tests pass `0.2`. That widens the read-to-write window until the
+interleaving is guaranteed, so the bug reproduces deterministically instead of
+usually. The delay defaults to `0.0`, so it costs production nothing.
+
+The interactive visualizer at [`public/index.html`](public/index.html) runs this
+race live in a browser — six tabs covering the race itself, the two SQL
+statements side by side, the schema decisions, the indexing benchmark, and the
+provenance of the data behind it.
 
 Full write-up: [`docs/ERD.md`](docs/ERD.md) (schema rationale) and
 [`docs/benchmarks.md`](docs/benchmarks.md) (indexing benchmark). Static
 summary page: [`public/report.html`](public/report.html).
+
+### Deploying
+
+The API is a Vercel Python function; the visualizer is static. It needs a
+Postgres — [Neon](https://neon.com)'s free plan fits, and requires no card.
+
+```bash
+vercel link
+vercel env add DATABASE_URL     # Neon pooled URL, prefix postgresql+psycopg://
+vercel env add DEMO_MODE        # set to 1 — see below
+DATABASE_URL=<neon-url> alembic upgrade head
+vercel --prod
+```
+
+**`DEMO_MODE` is required for the visualizer to work, and is deliberately not
+the default.** `POST /api/reset-demo` TRUNCATEs every table with no
+authentication so the race can be re-run from a known state. That is fine
+against a throwaway demo database whose entire contents the endpoint recreates,
+and catastrophic against anything else — so a deployment has to opt in rather
+than inherit the behaviour. Without the flag the endpoint returns 403 and the
+page says so.
+
+**No keepalive on this one, on purpose.** Neon's free plan allows 100
+compute-hours per month and suspends the database past that; compute scales to
+zero after five minutes idle. Pinging it to stay warm would exhaust the
+allowance in days. The cost is a sub-second wake on the first click.
 
 ### Run locally
 
