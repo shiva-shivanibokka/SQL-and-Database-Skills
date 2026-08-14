@@ -1,3 +1,5 @@
+import os
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -56,7 +58,19 @@ def post_book_safe(req: BookReq):
 
 @app.post("/api/reset-demo")
 def reset_demo():
-    """Reset to a single 1-seat tier so the visualizer race is repeatable."""
+    """Reset to a single 1-seat tier so the visualizer race is repeatable.
+
+    Gated behind DEMO_MODE because it TRUNCATEs every table with no auth. That
+    is fine for a throwaway demo database whose entire contents this endpoint
+    recreates, and catastrophic anywhere else — so the deployment has to opt in
+    explicitly rather than inherit the behaviour by accident.
+    """
+    if os.getenv("DEMO_MODE") != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Disabled. This endpoint truncates every table; set DEMO_MODE=1 "
+                   "to enable it, and only against a database you can afford to lose.",
+        )
     with _db().begin() as conn:
         conn.execute(text("TRUNCATE bookings, ticket_tiers, events, users "
                           "RESTART IDENTITY CASCADE"))

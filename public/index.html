@@ -1,31 +1,496 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
-<title>BookIt — Oversell Race Demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BookIt — the last-seat race</title>
+<meta name="description" content="A Postgres ticketing schema with a deliberate race condition, and the row-level lock that closes it. Fire two concurrent bookings at one seat and watch the database oversell.">
 <style>
-  body{font-family:system-ui;max-width:640px;margin:3rem auto;padding:0 1rem}
-  button{padding:.6rem 1rem;margin:.25rem;font-size:1rem;cursor:pointer}
-  .naive{background:#fee}.safe{background:#efe}
-  pre{background:#f4f4f4;padding:1rem;border-radius:6px}
-  .bad{color:#c00;font-weight:bold}.ok{color:#080;font-weight:bold}
-</style>
-<h1>BookIt — the last-seat race</h1>
-<p>One seat. Two buyers click at the same instant. Watch what each path does.</p>
-<button class="naive" onclick="race('/api/book')">Race with NAIVE (no lock)</button>
-<button class="safe" onclick="race('/api/book-safe')">Race with SAFE (FOR UPDATE)</button>
-<pre id="out">Click a button.</pre>
-<script>
-const API = location.origin;
-async function race(path){
-  const out = document.getElementById('out');
-  await fetch(API+'/api/reset-demo',{method:'POST'});
-  const body = u => ({method:'POST',headers:{'Content-Type':'application/json'},
-                      body:JSON.stringify({tier_id:1,user_id:u,qty:1})});
-  const [a,b] = await Promise.all([fetch(API+path,body(1)), fetch(API+path,body(2))]);
-  const av = await (await fetch(API+'/api/availability/1')).json();
-  const wins = [a.status,b.status].filter(s=>s===200).length;
-  const oversold = wins>1;
-  out.innerHTML = `Buyers succeeded: ${wins}\nSeats remaining: ${av.available}\n` +
-    (oversold ? `<span class="bad">OVERSOLD — 2 tickets sold for 1 seat.</span>`
-              : `<span class="ok">Correct — exactly one buyer won.</span>`);
+/* "Box Office" — the palette is the artefact: ticket stock, black ink, an
+   oxblood stamp. Committed to one light theme; a ticket is not dark. */
+:root{
+  --stock:#FBF0F1; --card:#FFFFFF; --ink:#1A1416; --ink-2:#4A3E41; --muted:#8A7A7D;
+  --rule:#E2CFD1; --rule-2:#D2BABD;
+  --stamp:#9B2C2C; --valid:#1F6F43;
+  --mono: ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  --sans: ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --gutter:2in;
 }
+@media(max-width:1400px){:root{--gutter:1in}}
+@media(max-width:1000px){:root{--gutter:40px}}
+@media(max-width:620px){:root{--gutter:20px}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--stock);color:var(--ink);font-family:var(--sans);
+  font-size:16.5px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.page{padding:46px var(--gutter) 76px}
+
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;
+  color:var(--stamp);margin:0 0 14px;display:flex;align-items:center;gap:12px}
+.eyebrow::after{content:"";flex:1;height:1px;background:var(--rule-2)}
+h1{font-size:clamp(30px,4.6vw,52px);line-height:1;letter-spacing:-.032em;font-weight:800;
+  margin:0 0 16px;max-width:20ch;text-wrap:balance}
+.lede{color:var(--ink-2);font-size:18px;margin:0 0 10px}
+.lede strong{color:var(--ink);font-weight:700}
+
+nav.tabs{display:flex;flex-wrap:wrap;gap:0;margin:30px 0 26px;border-bottom:2px solid var(--ink)}
+nav.tabs button{appearance:none;background:transparent;border:none;font:inherit;
+  font-family:var(--mono);font-size:11.5px;letter-spacing:.11em;text-transform:uppercase;
+  padding:11px 17px;color:var(--muted);cursor:pointer}
+nav.tabs button:hover:not([aria-selected=true]){color:var(--ink)}
+nav.tabs button[aria-selected=true]{background:var(--ink);color:var(--stock)}
+nav.tabs button:focus-visible{outline:2px solid var(--stamp);outline-offset:-2px}
+.view[hidden]{display:none}
+
+h2.sec{font-size:22px;letter-spacing:-.015em;margin:0 0 4px}
+p.sub{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--muted);margin:0 0 18px}
+h3{font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+  margin:28px 0 10px;display:flex;align-items:center}
+.card{background:var(--card);border:2px solid var(--ink);padding:22px 24px;margin-bottom:16px}
+.card p{color:var(--ink-2);margin:0 0 12px}.card p:last-child{margin-bottom:0}
+.card strong{color:var(--ink);font-weight:700}
+code{font-family:var(--mono);font-size:.88em;background:#F4E7E9;border:1px solid var(--rule);
+  padding:1px 5px;border-radius:3px}
+a{color:var(--stamp)}
+
+/* ticket stub — the signature */
+.stub{display:grid;grid-template-columns:1fr 140px;background:var(--card);
+  border:2px solid var(--ink);position:relative;margin-bottom:12px;min-width:0}
+.stub .body{padding:16px 20px;min-width:0}
+.stub .tear{border-left:2px dashed var(--ink);padding:14px 12px;text-align:center;
+  display:flex;flex-direction:column;justify-content:center}
+.stub h4{margin:0 0 3px;font-size:18px;letter-spacing:-.01em}
+.stub .meta{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted);word-break:break-word}
+.stub .seat{font-family:var(--mono);font-size:29px;font-weight:800;line-height:1}
+.stub .seatlab{font-family:var(--mono);font-size:9px;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--muted);margin-top:4px}
+.stub.void{opacity:.62}
+.stamp{position:absolute;right:158px;top:13px;border:3px solid var(--stamp);color:var(--stamp);
+  font-family:var(--mono);font-weight:800;font-size:14px;letter-spacing:.16em;padding:2px 9px;
+  transform:rotate(-9deg)}
+.stamp.ok{border-color:var(--valid);color:var(--valid)}
+@media(max-width:560px){.stub{grid-template-columns:1fr}.stub .tear{border-left:none;
+  border-top:2px dashed var(--ink)}.stamp{right:14px}}
+
+.verdict{font-family:var(--mono);font-size:13px;padding:12px 16px;border:2px solid;margin-bottom:14px}
+.verdict.bad{border-color:var(--stamp);color:var(--stamp);background:#FAEAEA}
+.verdict.good{border-color:var(--valid);color:var(--valid);background:#E9F3EC}
+
+button.act{appearance:none;font-family:var(--mono);font-size:12px;letter-spacing:.1em;
+  text-transform:uppercase;padding:12px 18px;border:2px solid var(--ink);background:var(--card);
+  color:var(--ink);cursor:pointer;margin:0 8px 8px 0}
+button.act:hover:not(:disabled){background:var(--ink);color:var(--stock)}
+button.act:disabled{opacity:.5;cursor:wait}
+button.act.primary{background:var(--stamp);border-color:var(--stamp);color:#fff}
+button.act.primary:hover:not(:disabled){background:#7E2323}
+
+pre.sql{background:var(--ink);color:#E8DCDE;padding:15px 17px;font-family:var(--mono);
+  font-size:12.5px;line-height:1.7;overflow-x:auto;margin:0 0 12px}
+pre.sql .kw{color:#E3A0A0}.sql .cm{color:#8E7C7F}.sql .st{color:#D8B48A}
+pre.sql .hl{background:#4A2323;padding:1px 4px;border-radius:2px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:860px){.pair{grid-template-columns:1fr}}
+
+.scroller{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12.5px;min-width:440px}
+th{text-align:left;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:700;
+  padding:0 14px 8px 0;border-bottom:2px solid var(--ink);white-space:nowrap}
+td{padding:9px 14px 9px 0;border-bottom:1px solid var(--rule);color:var(--ink-2);
+  font-variant-numeric:tabular-nums}
+td.good{color:var(--valid);font-weight:700}
+
+.entry{display:grid;grid-template-columns:120px 1fr;gap:6px 22px;padding:16px 0;
+  border-bottom:1px solid var(--rule)}
+.entry:last-child{border-bottom:none;padding-bottom:0}
+.entry>b{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--stamp);padding-top:3px}
+.entry>div{min-width:0}
+@media(max-width:620px){.entry{grid-template-columns:1fr;gap:4px}}
+
+.q{appearance:none;background:#EFDDDF;border:1px solid var(--rule-2);color:var(--muted);
+  width:16px;height:16px;border-radius:50%;font-size:10px;font-family:var(--mono);line-height:1;
+  padding:0;margin-left:6px;cursor:help;vertical-align:1px;letter-spacing:0;text-transform:none;flex:none}
+.q:hover,.q:focus{background:var(--stamp);color:#fff;border-color:var(--stamp)}
+#tip{position:fixed;z-index:60;max-width:320px;background:var(--ink);color:#F2E6E8;
+  padding:11px 14px;font-size:13.5px;line-height:1.5;box-shadow:0 10px 30px rgba(26,20,22,.3);
+  pointer-events:none}
+#tip[hidden]{display:none}
+
+.credit{margin-top:56px;padding-top:22px;border-top:2px solid var(--ink);text-align:center;
+  font-family:var(--mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.note{font-family:var(--sans);font-size:13px;color:var(--muted);line-height:1.55}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <p class="eyebrow">BookIt · Postgres concurrency</p>
+  <h1>One seat. Two buyers. Same millisecond.</h1>
+  <p class="lede">A ticketing schema with a <strong>deliberate race condition</strong>, and the
+    row-level lock that closes it. Press a button and watch the database sell the same seat twice.</p>
+  <p class="lede">Both paths run against the same live Postgres. Nothing here is simulated —
+    the oversell is real, and so is the lock that prevents it.</p>
+</header>
+
+<nav class="tabs" role="tablist" id="tabs">
+  <button role="tab" id="tab-manual"  aria-controls="v-manual"  aria-selected="true">Manual</button>
+  <button role="tab" id="tab-race"    aria-controls="v-race"    aria-selected="false" tabindex="-1">Race</button>
+  <button role="tab" id="tab-locking" aria-controls="v-locking" aria-selected="false" tabindex="-1">Locking</button>
+  <button role="tab" id="tab-schema"  aria-controls="v-schema"  aria-selected="false" tabindex="-1">Schema</button>
+  <button role="tab" id="tab-queries" aria-controls="v-queries" aria-selected="false" tabindex="-1">Queries</button>
+  <button role="tab" id="tab-data"    aria-controls="v-data"    aria-selected="false" tabindex="-1">Data</button>
+</nav>
+
+<!-- MANUAL -->
+<section class="view" id="v-manual" role="tabpanel" aria-labelledby="tab-manual" tabindex="0">
+  <div class="card">
+    <h2 class="sec">How to read this</h2>
+    <p class="sub">start here · every tab explained</p>
+    <p>Five tabs follow. Anywhere a term needs unpacking there is a
+      <button class="q" type="button" data-tip="Exactly this. Every metric, clause and design decision has one, so nothing here assumes you already know Postgres locking.">?</button>
+      beside it.</p>
+
+    <div class="entry"><b>Race</b><div><p>The demo. Two buyers hit one seat simultaneously. The
+      naive path issues <strong>two tickets for one seat</strong>; the locked path issues one.
+      Each result is drawn as a ticket stub, so an oversell looks like what it is — two stubs
+      bearing the same seat number.</p></div></div>
+
+    <div class="entry"><b>Locking</b><div><p>The two SQL statements side by side. The difference
+      between correct and broken is <strong>four words</strong>, and this tab shows exactly where
+      they go and what they do to the second transaction.</p></div></div>
+
+    <div class="entry"><b>Schema</b><div><p>Four tables and the design decisions that matter:
+      money as integer cents, availability derived on read rather than stored in a counter, and
+      invariants enforced by <code>CHECK</code> constraints in the database rather than in
+      application code.</p></div></div>
+
+    <div class="entry"><b>Queries</b><div><p>An indexing benchmark on a real 1,000,000-row table.
+      <code>EXPLAIN ANALYZE</code> before and after, sequential scan to index-only scan,
+      <strong>4.4× faster</strong> — measured, not estimated.</p></div></div>
+
+    <div class="entry"><b>Data</b><div><p>What is actually in the database behind this page, and
+      how it was seeded.</p></div></div>
+  </div>
+
+  <div class="card">
+    <h2 class="sec">Why a race condition is worth demonstrating</h2>
+    <p>Overselling is the canonical concurrency bug: two transactions <button class="q" type="button" data-tip="A transaction is a group of statements that either all take effect or none do. Two of them running at once each see a consistent snapshot — but not necessarily each other's uncommitted work, which is the whole problem here.">?</button> read the same "1 seat left",
+      both conclude they may proceed, and both write. Each transaction is correct in isolation.
+      The bug exists only in the overlap.
+      <button class="q" type="button" data-tip="This is why it survives code review and testing. Run either request on its own and it behaves perfectly. The failure needs two of them inside the same few milliseconds, which a test suite will not produce by accident.">?</button>
+    </p>
+    <p>That makes it hard to catch and easy to explain badly. So rather than describe it, this page
+      reproduces it on demand against a live database, then fixes it in front of you.</p>
+  </div>
+</section>
+
+<!-- RACE -->
+<section class="view" id="v-race" role="tabpanel" aria-labelledby="tab-race" tabindex="0" hidden>
+  <div class="card">
+    <h2 class="sec">Fire two bookings at one seat</h2>
+    <p class="sub">live postgres · 2 concurrent requests</p>
+    <p>Each run resets the demo to a single event with <strong>exactly one seat</strong>, then
+      sends two booking requests at the same instant.
+      <button class="q" type="button" data-tip="The reset truncates and reseeds the demo tables so every run starts from the same state. It is gated behind a DEMO_MODE flag on the server, because an unauthenticated endpoint that truncates every table is only acceptable against a database built to be thrown away.">?</button>
+    </p>
+    <button class="act primary" id="runNaive">Race the naive path</button>
+    <button class="q" type="button" data-tip="Sends two booking requests with Promise.all, so both leave the browser before either response returns. That is what makes the transactions overlap on the server.">?</button>
+    <button class="act" id="runSafe">Race the locked path</button>
+    <button class="q" type="button" data-tip="Identical requests, but against the endpoint that takes SELECT ... FOR UPDATE. Same concurrency, different outcome.">?</button>
+    <button class="act" id="runBoth">Run both, 10 times</button>
+    <button class="q" type="button" data-tip="Twenty races in total. One run proves nothing about a race condition — the interesting number is how often the naive path oversells across many attempts, against a locked path that never does.">?</button>
+    <div id="raceOut" style="margin-top:18px">
+      <p class="note">No run yet. The naive path oversells most of the time, but not every
+        time — it is a race, so the outcome depends on how the two transactions interleave.</p>
+    </div>
+  </div>
+</section>
+
+<!-- LOCKING -->
+<section class="view" id="v-locking" role="tabpanel" aria-labelledby="tab-locking" tabindex="0" hidden>
+  <div class="card">
+    <h2 class="sec">The difference is four words</h2>
+    <p class="sub">select … for update</p>
+    <p>Both paths read availability, decide, and insert. Only one of them holds a lock while it
+      does so.<button class="q" type="button" data-tip="This shape — read, decide, write — is where almost every concurrency bug lives. The gap between reading a value and acting on it is the window another transaction can slip through.">?</button></p>
+
+    <h3>Naive — no lock <button class="q" type="button" data-tip="Both transactions run this read concurrently. Postgres is perfectly happy to let them: a plain SELECT takes no lock that would block another reader, so both see 1 seat available and both proceed to insert.">?</button></h3>
+    <pre class="sql"><span class="cm">-- read availability, then insert if there is room</span>
+<span class="kw">SELECT</span> t.total_quantity - <span class="kw">COALESCE</span>(<span class="kw">SUM</span>(b.quantity), 0)
+  <span class="kw">FROM</span> ticket_tiers t
+  <span class="kw">LEFT JOIN</span> bookings b <span class="kw">ON</span> b.ticket_tier_id = t.id
+ <span class="kw">WHERE</span> t.id = <span class="st">:tier_id</span>
+ <span class="kw">GROUP BY</span> t.total_quantity;</pre>
+
+    <h3>Locked — SELECT … FOR UPDATE <button class="q" type="button" data-tip="FOR UPDATE takes a row-level exclusive lock on the tier row. The second transaction blocks on this line until the first commits, then re-reads and finds zero seats. It is not a retry or a race won by luck — the second transaction is made to wait.">?</button></h3>
+    <pre class="sql"><span class="cm">-- lock the tier row first; the second transaction blocks here</span>
+<span class="kw">SELECT</span> id <span class="kw">FROM</span> ticket_tiers
+ <span class="kw">WHERE</span> id = <span class="st">:tier_id</span>
+   <span class="hl"><span class="kw">FOR UPDATE</span></span>;
+<span class="cm">-- then the same availability read, then insert</span></pre>
+
+    <div class="pair">
+      <div class="card" style="margin:0">
+        <h4 style="margin:0 0 8px;font-size:14px">Naive, 2 concurrent</h4>
+        <p class="note">txn 1 reads 1 available → INSERT<br>
+          txn 2 reads 1 available → INSERT<br>
+          <strong style="color:var(--stamp)">2 bookings, 1 seat</strong></p>
+      </div>
+      <div class="card" style="margin:0">
+        <h4 style="margin:0 0 8px;font-size:14px">Locked, 2 concurrent</h4>
+        <p class="note">txn 1 locks the row → INSERT → commit<br>
+          txn 2 blocks, then re-reads 0 → refused<br>
+          <strong style="color:var(--valid)">1 booking, 1 seat</strong></p>
+      </div>
+    </div>
+
+    <h3>Why not just a UNIQUE constraint? <button class="q" type="button" data-tip="A unique constraint prevents duplicate rows, but the invariant here is an aggregate — the SUM of booked quantities must not exceed total_quantity. No single-row constraint expresses that, which is why the lock is the right tool rather than a schema trick.">?</button></h3>
+    <p>Because the invariant is an <strong>aggregate</strong>, not a uniqueness property: the sum
+      of booked quantities must not exceed the tier's total. A constraint on one row cannot see
+      the sum across many.</p>
+  </div>
+</section>
+
+<!-- SCHEMA -->
+<section class="view" id="v-schema" role="tabpanel" aria-labelledby="tab-schema" tabindex="0" hidden>
+  <div class="card">
+    <h2 class="sec">Four tables</h2>
+    <p class="sub">users · events · ticket_tiers · bookings</p>
+    <p>Deliberately small. Four tables is enough to carry a foreign-key graph, an aggregate invariant and a realistic reporting query, and few enough that the whole design fits in your head.<button class="q" type="button" data-tip="A schema with thirty tables demonstrates patience, not judgement. This one is sized so every design decision on this page can be checked against it in a minute.">?</button></p>
+    <div class="scroller"><table>
+      <tr><th>table</th><th>columns</th><th>relationships</th></tr>
+      <tr><td>users</td><td>id, email, created_at</td><td>1—N bookings</td></tr>
+      <tr><td>events</td><td>id, name, venue, starts_at</td><td>1—N ticket_tiers</td></tr>
+      <tr><td>ticket_tiers</td><td>id, event_id →, name, price_cents, total_quantity</td><td>1—N bookings</td></tr>
+      <tr><td>bookings</td><td>id, user_id →, ticket_tier_id →, quantity, status, created_at</td><td>—</td></tr>
+    </table></div>
+
+    <h3>Three decisions worth defending</h3>
+    <div class="entry"><b>Cents</b><div><p>Money is <code>price_cents INTEGER</code>, never a float.
+      <button class="q" type="button" data-tip="Floating point cannot represent 0.1 exactly, so money arithmetic accumulates error. Storing integer cents makes every value exact and every sum reproducible.">?</button>
+      </p></div></div>
+    <div class="entry"><b>Derived</b><div><p>Availability is computed from <code>bookings</code> on
+      read, not held in a mutable counter.
+      <button class="q" type="button" data-tip="A counter column is a second source of truth that can drift from the rows it summarises — and updating it is itself a race. Deriving from the bookings table means availability cannot disagree with the bookings that exist.">?</button>
+      </p></div></div>
+    <div class="entry"><b>Constraints</b><div><p>Invariants live in the database as
+      <code>CHECK</code> constraints, not only in application code.
+      <button class="q" type="button" data-tip="Application checks protect one code path. A constraint protects every path, including a migration, a manual fix at 2am, and a second service written later by someone else.">?</button>
+      </p></div></div>
+    <p style="margin-top:14px"><a href="https://github.com/shiva-shivanibokka/SQL-and-Database-Skills/blob/main/docs/ERD.md">Full ERD and rationale →</a></p>
+  </div>
+</section>
+
+<!-- QUERIES -->
+<section class="view" id="v-queries" role="tabpanel" aria-labelledby="tab-queries" tabindex="0" hidden>
+  <div class="card">
+    <h2 class="sec">One index, 4.4× faster</h2>
+    <p class="sub">explain analyze · 1,000,000 rows</p>
+    <p>A 30-day activity window over a million bookings, before and after adding
+      <code>idx_bookings_created_at</code>. Same table, same query, same machine.</p>
+    <div class="scroller"><table>
+      <tr><th>migration</th><th>plan</th><th>execution time</th></tr>
+      <tr><td>V001 (before)</td><td>Parallel Seq Scan <button class="q" type="button" data-tip="Postgres reads the entire table, splitting the work across worker processes. Parallelism makes it faster but it is still touching all 1,000,000 rows to find the 8% that match.">?</button></td><td>83.7 ms</td></tr>
+      <tr><td>V002 (after)</td><td>Index Only Scan <button class="q" type="button" data-tip="The B-tree index is ordered by created_at, so Postgres seeks straight to the window and walks it. Only means it never reads the table itself, because the index already holds every column the query needs.">?</button></td><td>19.1 ms</td></tr>
+      <tr><td colspan="2"><strong>Speedup</strong></td><td class="good">4.4×</td></tr>
+    </table></div>
+    <h3>Why index-only <button class="q" type="button" data-tip="An index-only scan answers the query from the index alone, never touching the table heap. It works here because the query needs only created_at, which the index already stores — so Postgres skips the most expensive part of the work.">?</button></h3>
+    <p>The window matches roughly 81,000 of 1,000,000 rows — about 8%. Selective enough that an
+      index pays for itself, which is the case worth benchmarking: an index on a query that
+      returns most of the table would not help.
+      <button class="q" type="button" data-tip="Below roughly 5-10% selectivity an index scan usually wins; above it, a sequential scan is often cheaper because random I/O costs more than reading the table in order. Postgres decides per query using its statistics.">?</button>
+    </p>
+    <p><a href="https://github.com/shiva-shivanibokka/SQL-and-Database-Skills/blob/main/docs/benchmarks.md">Full EXPLAIN ANALYZE output →</a></p>
+  </div>
+</section>
+
+<!-- DATA -->
+<section class="view" id="v-data" role="tabpanel" aria-labelledby="tab-data" tabindex="0" hidden>
+  <div class="card">
+    <h2 class="sec">What is behind this page</h2>
+    <p class="sub">provenance</p>
+    <div class="scroller"><table>
+      <tr><td>Database <button class="q" type="button" data-tip="Neon, on its permanent free plan. Compute scales to zero after five minutes idle and wakes on the next request — which is why this deliberately has no keepalive, unlike the other services in this portfolio.">?</button></td><td id="dbKind">Postgres (Neon, serverless)</td></tr>
+      <tr><td>Live seats now</td><td id="liveSeats">—</td></tr>
+      <tr><td>Benchmark table <button class="q" type="button" data-tip="A million rows is the smallest size where the index result is unambiguous. Below roughly a hundred thousand, Postgres often picks a sequential scan anyway and the comparison proves nothing.">?</button></td><td>1,000,000 bookings · 50,000 users · 1,000 tiers · 200 events</td></tr>
+      <tr><td>Seeded by <button class="q" type="button" data-tip="generate_series builds the rows inside Postgres rather than inserting them one at a time from Python, which turns a multi-minute seed into seconds.">?</button></td><td><code>bookit/seed.py</code> via <code>generate_series</code></td></tr>
+      <tr><td>Migrations <button class="q" type="button" data-tip="The index is added by a migration, not by hand. That is the point of the before/after benchmark: the improvement is reproducible from a clean database by running the migrations in order.">?</button></td><td>Alembic, <code>V001</code> → <code>V002</code></td></tr>
+      <tr><td>API</td><td><a href="/docs">FastAPI /docs</a></td></tr>
+    </table></div>
+    <p style="margin-top:16px" class="note">The demo tables are reset on every race, so the seat
+      count above reflects whatever the last run left behind. The 1,000,000-row benchmark table is
+      separate and is not touched by the demo.
+      <button class="q" type="button" data-tip="The database sleeps after five minutes of inactivity and wakes on the next request, which is why the first click after a quiet spell takes about a second. That is deliberate: an always-on database would exhaust the free compute allowance in days.">?</button>
+    </p>
+  </div>
+</section>
+
+<p class="credit">Built by Shivani Bokka</p>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const TABS = ["manual","race","locking","schema","queries","data"];
+let current = "manual";
+
+/* ---- tabs ---- */
+function show(name){
+  if(!TABS.includes(name)) return;
+  current = name;
+  for(const t of TABS){
+    $("v-"+t).hidden = t !== name;
+    const b = $("tab-"+t);
+    b.setAttribute("aria-selected", String(t === name));
+    b.tabIndex = t === name ? 0 : -1;
+  }
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({top:0, behavior: still ? "auto" : "smooth"});
+  if(name === "data") loadSeats();
+}
+$("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[role=tab]");
+  if(b) show(b.id.replace("tab-",""));
+});
+$("tabs").addEventListener("keydown", e => {
+  const step = {ArrowRight:1, ArrowLeft:-1};
+  if(!(e.key in step) && e.key !== "Home" && e.key !== "End") return;
+  e.preventDefault();
+  /* step from the focused tab, not the selected one — they can diverge */
+  const from = (e.target.closest("button[role=tab]")||{}).id;
+  const i = TABS.indexOf(from ? from.replace("tab-","") : current);
+  const n = e.key === "Home" ? 0 : e.key === "End" ? TABS.length-1
+          : (i + step[e.key] + TABS.length) % TABS.length;
+  show(TABS[n]); $("tab-"+TABS[n]).focus();
+});
+
+/* ---- tooltips: one fixed node, clamped to the viewport ---- */
+const tip = $("tip"); let tipFor = null;
+function place(){
+  if(!tipFor) return;
+  const r = tipFor.getBoundingClientRect(), t = tip.getBoundingClientRect(), pad = 10;
+  let left = Math.max(pad, Math.min(r.left + r.width/2 - t.width/2, innerWidth - t.width - pad));
+  let top = r.top - t.height - 9; if(top < pad) top = r.bottom + 9;
+  tip.style.left = Math.round(left)+"px"; tip.style.top = Math.round(top)+"px";
+}
+function showTip(b){ tip.textContent = b.dataset.tip; tip.hidden = false; tipFor = b; place(); }
+function hideTip(){ tip.hidden = true; tipFor = null; }
+document.addEventListener("mouseover", e => {
+  const b = e.target.closest(".q"); if(b) showTip(b); else if(tipFor) hideTip();
+});
+document.addEventListener("focusin", e => { const b = e.target.closest(".q"); if(b) showTip(b); });
+document.addEventListener("focusout", hideTip);
+document.addEventListener("click", e => {
+  const b = e.target.closest(".q");
+  if(b){ e.preventDefault(); showTip(b); } else if(tipFor) hideTip();
+});
+addEventListener("keydown", e => { if(e.key === "Escape") hideTip(); });
+addEventListener("scroll", () => { if(tipFor) requestAnimationFrame(place); }, {passive:true});
+addEventListener("resize", place);
+
+/* ---- the race ---- */
+const API = location.origin;
+const post = (p, b) => fetch(API+p, {method:"POST",
+  headers:{"Content-Type":"application/json"}, body: b ? JSON.stringify(b) : undefined});
+
+function stub(email, txn, seat, state, note){
+  const cls = state === "void" ? " void" : "";
+  const stamp = state === "void" ? '<div class="stamp">VOID</div>'
+              : state === "ok"   ? '<div class="stamp ok">SOLD</div>'
+              :                    '<div class="stamp">SOLD</div>';
+  return `<div class="stub${cls}">
+    <div class="body"><h4>Demo Show</h4><div class="meta">${email} · ${txn}${note?" · "+note:""}</div></div>
+    ${stamp}
+    <div class="tear"><div class="seat">${seat}</div><div class="seatlab">${seat==="—"?"sold out":"seat"}</div></div>
+  </div>`;
+}
+
+async function race(path, label){
+  const out = $("raceOut");
+  out.innerHTML = '<p class="note">Resetting to one seat, then firing two bookings…</p>';
+  for(const b of document.querySelectorAll("button.act")) b.disabled = true;
+  try{
+    const r = await post("/api/reset-demo");
+    if(r.status === 403){
+      out.innerHTML = '<div class="verdict bad">The reset endpoint is disabled on this deployment '
+        + '(DEMO_MODE is not set), so the race cannot be reset to a known state.</div>';
+      return;
+    }
+    const t0 = performance.now();
+    const [a,b] = await Promise.all([
+      post(path,{tier_id:1,user_id:1,qty:1}),
+      post(path,{tier_id:1,user_id:2,qty:1}),
+    ]);
+    const ms = (performance.now()-t0).toFixed(1);
+    const avail = await (await fetch(API+"/api/availability/1")).json();
+    const wins = [a.status,b.status].filter(s => s === 200).length;
+    const oversold = wins > 1;
+
+    let html = "";
+    html += stub("a@x.com","txn 1", a.status===200?"1":"—", a.status===200?(oversold?"":"ok"):"void",
+                 a.status===200?"":"refused");
+    html += stub("b@x.com","txn 2", b.status===200?"1":"—", b.status===200?(oversold?"":"ok"):"void",
+                 b.status===200?"":"refused");
+    html += oversold
+      ? `<div class="verdict bad">OVERSOLD — ${wins} tickets issued for 1 seat. Seats remaining reads ${avail.available}. ${ms}ms.</div>`
+      : `<div class="verdict good">CORRECT — exactly ${wins} ticket for 1 seat. Seats remaining ${avail.available}. ${ms}ms.</div>`;
+    html += `<p class="note">${label}</p>`;
+    out.innerHTML = html;
+  }catch(err){
+    out.innerHTML = `<div class="verdict bad">Could not reach the API — ${err.message}</div>`;
+  }finally{
+    for(const b of document.querySelectorAll("button.act")) b.disabled = false;
+  }
+}
+
+$("runNaive").addEventListener("click", () => race("/api/book",
+  "Naive path: both transactions read “1 available” before either wrote. Run it again — it is a race, so it will not oversell every single time."));
+$("runSafe").addEventListener("click", () => race("/api/book-safe",
+  "Locked path: the second transaction blocked on SELECT … FOR UPDATE until the first committed, then re-read zero seats and refused."));
+
+$("runBoth").addEventListener("click", async () => {
+  const out = $("raceOut");
+  for(const b of document.querySelectorAll("button.act")) b.disabled = true;
+  out.innerHTML = '<p class="note">Running 10 races on each path…</p>';
+  const tally = {naive:0, safe:0};
+  try{
+    for(const [key,path] of [["naive","/api/book"],["safe","/api/book-safe"]]){
+      for(let i=0;i<10;i++){
+        const r = await post("/api/reset-demo");
+        if(r.status === 403){
+          out.innerHTML = '<div class="verdict bad">Reset endpoint disabled (DEMO_MODE unset).</div>';
+          return;
+        }
+        const [a,b] = await Promise.all([
+          post(path,{tier_id:1,user_id:1,qty:1}),
+          post(path,{tier_id:1,user_id:2,qty:1}),
+        ]);
+        if([a.status,b.status].filter(s=>s===200).length > 1) tally[key]++;
+      }
+    }
+    out.innerHTML =
+      `<div class="verdict bad">Naive path oversold ${tally.naive} of 10 runs.</div>` +
+      `<div class="verdict good">Locked path oversold ${tally.safe} of 10 runs.</div>` +
+      `<p class="note">The naive count varies between runs because it depends on how the two
+       transactions interleave. The locked count does not vary — that is the point.</p>`;
+  }catch(err){
+    out.innerHTML = `<div class="verdict bad">Could not reach the API — ${err.message}</div>`;
+  }finally{
+    for(const b of document.querySelectorAll("button.act")) b.disabled = false;
+  }
+});
+
+async function loadSeats(){
+  try{
+    const r = await fetch(API+"/api/availability/1");
+    $("liveSeats").textContent = r.ok ? (await r.json()).available + " available on the demo tier"
+                                      : "unavailable";
+  }catch{ $("liveSeats").textContent = "unavailable"; }
+}
+show("manual");
 </script>
+</body>
+</html>
